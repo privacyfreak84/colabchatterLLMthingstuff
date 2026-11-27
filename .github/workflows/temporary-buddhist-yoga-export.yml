@@ -49,7 +49,7 @@ jobs:
                       continue
                   raw = block[4].replace("\r", "")
                   # PyMuPDF returns visual line breaks inside a text block.
-                  lines = [re.sub(r"\\s+", " ", x).strip() for x in raw.splitlines()]
+                  lines = [re.sub(r"\s+", " ", x).strip() for x in raw.splitlines()]
                   lines = [x for x in lines if x]
                   if not lines:
                       continue
@@ -59,7 +59,7 @@ jobs:
                           text = text[:-1] + line
                       else:
                           text += " " + line
-                  text = re.sub(r"\\s+", " ", text).strip()
+                  text = re.sub(r"\s+", " ", text).strip()
                   if text:
                       blocks.append((text, page_no))
           doc.close()
@@ -67,10 +67,10 @@ jobs:
           # The clean PDF begins its audiobook body with Chapter 1 on printed
           # page 7. Drop the front matter before that exact heading.
           start = next((i for i, (t, _) in enumerate(blocks)
-                        if re.search(r"\\bChapter\\s+1\\.\\s+Introduction\\b", t, re.I)), None)
+                        if re.search(r"\bChapter\s+1\.\s+Introduction\b", t, re.I)), None)
           if start is None:
-              joined_preview = "\\n".join(t for t, _ in blocks[:40])
-              raise SystemExit("Could not locate Chapter 1. Introduction. Preview:\\n" + joined_preview)
+              joined_preview = "\n".join(t for t, _ in blocks[:40])
+              raise SystemExit("Could not locate Chapter 1. Introduction. Preview:\n" + joined_preview)
           blocks = blocks[start:]
 
           # Separate the standalone endnotes heading from the audiobook body.
@@ -98,7 +98,7 @@ jobs:
               paragraphs = []
               for text, page in block_list:
                   # Preserve intentional paragraphs inside one extracted block.
-                  for part in re.split(r"\\n\\s*\\n+", text):
+                  for part in re.split(r"\n\s*\n+", text):
                       part = part.strip()
                       if part:
                           paragraphs.append((part, page))
@@ -116,7 +116,7 @@ jobs:
                       current = pieces[-1][0]
                       pages = [page]
                       continue
-                  candidate = paragraph if not current else current + "\\n\\n" + paragraph
+                  candidate = paragraph if not current else current + "\n\n" + paragraph
                   if len(candidate) <= limit:
                       current = candidate
                       pages.append(page)
@@ -148,8 +148,8 @@ jobs:
               for i, (text, first_page, last_page) in enumerate(chunks, start=1):
                   filename = f"{prefix}_{i:02d}.txt"
                   target = output / folder / filename
-                  target.write_text(text + "\\n", encoding="utf-8")
-                  chapter = re.search(r"Chapter\\s+(\\d+)\\.\\s*([^\\n]{0,70})", text)
+                  target.write_text(text + "\n", encoding="utf-8")
+                  chapter = re.search(r"Chapter\s+(\d+)\.\s*([^\n]{0,70})", text)
                   label = f"Chapter {chapter.group(1)}: {chapter.group(2)}" if chapter else ""
                   rows.append({
                       "type": kind, "part": i, "file": f"{folder}/{filename}",
@@ -166,26 +166,26 @@ jobs:
               writer.writeheader()
               writer.writerows(rows)
 
-          body_text = "\\n\\n".join(x[0] for x in body_chunks)
-          notes_text = "\\n\\n".join(x[0] for x in notes_chunks)
-          (output / "chapter_body_full.txt").write_text(body_text + "\\n", encoding="utf-8")
+          body_text = "\n\n".join(x[0] for x in body_chunks)
+          notes_text = "\n\n".join(x[0] for x in notes_chunks)
+          (output / "chapter_body_full.txt").write_text(body_text + "\n", encoding="utf-8")
           if notes_text:
-              (output / "endnotes_full.txt").write_text(notes_text + "\\n", encoding="utf-8")
+              (output / "endnotes_full.txt").write_text(notes_text + "\n", encoding="utf-8")
 
           readme = (
-              "BUDDHIST YOGA: A COMPREHENSIVE COURSE\\n"
-              "ElevenLabs text batches (9,500-character ceiling)\\n\\n"
-              f"Source PDF pages: {page_count}\\n"
-              f"Main audiobook text characters: {len(body_text):,}\\n"
-              f"Endnote characters: {len(notes_text):,}\\n"
-              f"Main-body batches: {len(body_chunks)}\\n"
-              f"Endnote batches: {len(notes_chunks)}\\n"
-              f"Total batches: {len(body_chunks) + len(notes_chunks)}\\n"
-              f"Longest batch: {max(len(x[0]) for x in body_chunks + notes_chunks):,} characters\\n\\n"
-              "The chapters folder contains the audiobook body, beginning at Chapter 1.\\n"
-              "The endnotes folder is separate so it can be omitted from narration.\\n"
-              "The manifest records exact text lengths and approximate PDF page spans.\\n"
-              "Each TXT file contains manuscript text only; no batch labels are added.\\n"
+              "BUDDHIST YOGA: A COMPREHENSIVE COURSE\n"
+              "ElevenLabs text batches (9,500-character ceiling)\n\n"
+              f"Source PDF pages: {page_count}\n"
+              f"Main audiobook text characters: {len(body_text):,}\n"
+              f"Endnote characters: {len(notes_text):,}\n"
+              f"Main-body batches: {len(body_chunks)}\n"
+              f"Endnote batches: {len(notes_chunks)}\n"
+              f"Total batches: {len(body_chunks) + len(notes_chunks)}\n"
+              f"Longest batch: {max(len(x[0]) for x in body_chunks + notes_chunks):,} characters\n\n"
+              "The chapters folder contains the audiobook body, beginning at Chapter 1.\n"
+              "The endnotes folder is separate so it can be omitted from narration.\n"
+              "The manifest records exact text lengths and approximate PDF page spans.\n"
+              "Each TXT file contains manuscript text only; no batch labels are added.\n"
           )
           (output / "README.txt").write_text(readme, encoding="utf-8")
 
