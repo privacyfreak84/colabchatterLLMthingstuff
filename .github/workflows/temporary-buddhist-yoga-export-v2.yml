@@ -1,0 +1,208 @@
+name: Temporary Buddhist Yoga audiobook export v2
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/temporary-buddhist-yoga-export-v2.yml"
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install PDF extractor
+        run: python -m pip install --disable-pip-version-check pymupdf
+
+      - name: Extract and split the book
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import csv, re, shutil, zipfile
+          import fitz
+
+          source = Path("Buddhist_Yoga_TTS_clean.pdf")
+          output = Path("Buddhist_Yoga_ElevenLabs_Batches")
+          limit = 9500
+
+          if not source.exists():
+              raise SystemExit(f"Missing source PDF: {source}")
+
+          doc = fitz.open(source)
+          page_count = len(doc)
+          blocks = []
+          for page_no, page in enumerate(doc, start=1):
+              for block in page.get_text("blocks", sort=True):
+                  if len(block) < 5 or not isinstance(block[4], str):
+                      continue
+                  raw = block[4].replace("\r", "")
+                  # PyMuPDF returns visual line breaks inside a text block.
+                  lines = [re.sub(r"\s+", " ", x).strip() for x in raw.splitlines()]
+                  lines = [x for x in lines if x]
+                  if not lines:
+                      continue
+                  text = lines[0]
+                  for line in lines[1:]:
+                      if text.endswith("-") and line[:1].islower():
+                          text = text[:-1] + line
+                      else:
+                          text += " " + line
+                  text = re.sub(r"\s+", " ", text).strip()
+                  if text:
+                      blocks.append((text, page_no))
+          doc.close()
+
+          # The clean PDF begins its audiobook body with Chapter 1 on printed
+          # page 7. Drop the front matter before that exact heading.
+          start = next((i for i, (t, _) in enumerate(blocks)
+                        if re.search(r"\bChapter\s+1\.\s+Introduction\b", t, re.I)), None)
+          if start is None:
+              joined_preview = "\n".join(t for t, _ in blocks[:40])
+              raise SystemExit("Could not locate Chapter 1. Introduction. Preview:\n" + joined_preview)
+          blocks = blocks[start:]
+
+          # Separate the standalone endnotes heading from the audiobook body.
+          notes_at = next((i for i, (t, _) in enumerate(blocks)
+                           if re.fullmatch(r"Notes[.:]?", t.strip(), re.I)), None)
+          body_blocks = blocks[:notes_at] if notes_at is not None else blocks
+          notes_blocks = blocks[notes_at + 1:] if notes_at is not None else []
+
+          def split_long(text, page, cap):
+              pieces = []
+              rest = text.strip()
+              while len(rest) > cap:
+                  marks = [rest.rfind(m, 0, cap + 1) for m in (". ", "? ", "! ", "; ")]
+                  cuts = [p + 1 for p in marks if p >= int(cap * 0.55)]
+                  cut = max(cuts) if cuts else rest.rfind(" ", 0, cap + 1)
+                  if cut <= 0:
+                      cut = cap
+                  pieces.append((rest[:cut].strip(), page))
+                  rest = rest[cut:].strip()
+              if rest:
+                  pieces.append((rest, page))
+              return pieces
+
+          def chunks_from(block_list):
+              paragraphs = []
+              for text, page in block_list:
+                  # Preserve intentional paragraphs inside one extracted block.
+                  for part in re.split(r"\n\s*\n+", text):
+                      part = part.strip()
+                      if part:
+                          paragraphs.append((part, page))
+              result = []
+              current = ""
+              pages = []
+              for paragraph, page in paragraphs:
+                  if len(paragraph) > limit:
+                      if current:
+                          result.append((current, min(pages), max(pages)))
+                          current, pages = "", []
+                      pieces = split_long(paragraph, page, limit)
+                      for piece, piece_page in pieces[:-1]:
+                          result.append((piece, piece_page, piece_page))
+                      current = pieces[-1][0]
+                      pages = [page]
+                      continue
+                  candidate = paragraph if not current else current + "\n\n" + paragraph
+                  if len(candidate) <= limit:
+                      current = candidate
+                      pages.append(page)
+                  else:
+                      if current:
+                          result.append((current, min(pages), max(pages)))
+                      current, pages = paragraph, [page]
+              if current:
+                  result.append((current, min(pages), max(pages)))
+              if any(len(text) > limit for text, _, _ in result):
+                  raise AssertionError("A text batch exceeded the character ceiling.")
+              return result
+
+          body_chunks = chunks_from(body_blocks)
+          notes_chunks = chunks_from(notes_blocks) if notes_blocks else []
+
+          if len(body_chunks) < 1:
+              raise SystemExit("No audiobook body text was extracted.")
+
+          if output.exists():
+              shutil.rmtree(output)
+          (output / "chapters").mkdir(parents=True)
+          if notes_chunks:
+              (output / "endnotes").mkdir(parents=True)
+          shutil.copy2(source, output / source.name)
+
+          rows = []
+          def write_group(chunks, folder, prefix, kind):
+              for i, (text, first_page, last_page) in enumerate(chunks, start=1):
+                  filename = f"{prefix}_{i:02d}.txt"
+                  target = output / folder / filename
+                  target.write_text(text + "\n", encoding="utf-8")
+                  chapter = re.search(r"Chapter\s+(\d+)\.\s*([^\n]{0,70})", text)
+                  label = f"Chapter {chapter.group(1)}: {chapter.group(2)}" if chapter else ""
+                  rows.append({
+                      "type": kind, "part": i, "file": f"{folder}/{filename}",
+                      "characters": len(text), "pdf_page_start": first_page,
+                      "pdf_page_end": last_page, "chapter_heading_if_present": label,
+                  })
+
+          write_group(body_chunks, "chapters", "Batch", "chapter_body")
+          if notes_chunks:
+              write_group(notes_chunks, "endnotes", "Notes", "endnotes")
+
+          with (output / "manifest.csv").open("w", newline="", encoding="utf-8-sig") as f:
+              writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+              writer.writeheader()
+              writer.writerows(rows)
+
+          body_text = "\n\n".join(x[0] for x in body_chunks)
+          notes_text = "\n\n".join(x[0] for x in notes_chunks)
+          (output / "chapter_body_full.txt").write_text(body_text + "\n", encoding="utf-8")
+          if notes_text:
+              (output / "endnotes_full.txt").write_text(notes_text + "\n", encoding="utf-8")
+
+          readme = (
+              "BUDDHIST YOGA: A COMPREHENSIVE COURSE\n"
+              "ElevenLabs text batches (9,500-character ceiling)\n\n"
+              f"Source PDF pages: {page_count}\n"
+              f"Main audiobook text characters: {len(body_text):,}\n"
+              f"Endnote characters: {len(notes_text):,}\n"
+              f"Main-body batches: {len(body_chunks)}\n"
+              f"Endnote batches: {len(notes_chunks)}\n"
+              f"Total batches: {len(body_chunks) + len(notes_chunks)}\n"
+              f"Longest batch: {max(len(x[0]) for x in body_chunks + notes_chunks):,} characters\n\n"
+              "The chapters folder contains the audiobook body, beginning at Chapter 1.\n"
+              "The endnotes folder is separate so it can be omitted from narration.\n"
+              "The manifest records exact text lengths and approximate PDF page spans.\n"
+              "Each TXT file contains manuscript text only; no batch labels are added.\n"
+          )
+          (output / "README.txt").write_text(readme, encoding="utf-8")
+
+          zip_path = Path("Buddhist_Yoga_ElevenLabs_Batches.zip")
+          with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
+              for path in sorted(output.rglob("*")):
+                  if path.is_file():
+                      z.write(path, path.relative_to(output.parent))
+
+          print(readme)
+          print(f"Artifact ZIP: {zip_path} ({zip_path.stat().st_size:,} bytes)")
+          PY
+
+      - name: Upload downloadable ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: Buddhist-Yoga-ElevenLabs-Batches
+          path: Buddhist_Yoga_ElevenLabs_Batches.zip
+          if-no-files-found: error
+          retention-days: 2
